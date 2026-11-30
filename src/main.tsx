@@ -6,10 +6,15 @@ import { AdminAuthProvider } from '@/src/context/AdminAuthContext';
 import { LanguageProvider } from '@/src/context/I18nContext';
 import { AppThemeProvider } from '@/src/context/ThemeContext';
 import { initFrontendSentry, Sentry } from '@/src/lib/sentry';
+import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
 initFrontendSentry();
+
+registerSW({
+  immediate: true,
+});
 
 function CrashFallback({ resetError }: { resetError: () => void }) {
   return (

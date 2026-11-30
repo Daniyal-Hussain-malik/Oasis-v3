@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { Alert } from '@mui/material';
 import { LogOut, RefreshCw, UtensilsCrossed } from 'lucide-react';
 import { GuestLayout } from '@/src/components/guest/GuestLayout';
 import { FacilityShowcase } from '@/src/components/guest/FacilitySection';
@@ -8,7 +9,17 @@ import { LoyaltyPanel } from '@/src/components/guest/LoyaltyPanel';
 import { PaymentAccounts, PaymentProofForm } from '@/src/components/guest/PaymentSection';
 import { Button } from '@/src/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/src/components/ui/card';
+import { useOnlineStatus } from '@/src/hooks/useOnlineStatus';
 import { api, pkr, pretty } from '@/src/lib/api';
+import {
+  OFFLINE_KEYS,
+  clearGuestOfflineSnapshots,
+  formatCachedTime,
+  isOfflineOrNetworkError,
+  loadOfflineSnapshot,
+  removeOfflineSnapshot,
+  saveOfflineSnapshot,
+} from '@/src/lib/offlineCache';
 
 const STAY_LABEL: Record<string, string> = {
   confirmed: 'Confirmed',
@@ -19,7 +30,11 @@ const STAY_LABEL: Record<string, string> = {
 };
 
 export function GuestPortalPage() {
-  const [booking, setBooking] = useState<any>(null);
+  const isOnline = useOnlineStatus();
+  const initialSnapshot = loadOfflineSnapshot<any>(OFFLINE_KEYS.guestStay);
+  const [booking, setBooking] = useState<any>(initialSnapshot?.data || null);
+  const [cachedAt, setCachedAt] = useState<string | null>(initialSnapshot?.cachedAt || null);
+  const [showingOfflineCopy, setShowingOfflineCopy] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const loadSession = useCallback(async () => {
@@ -28,11 +43,24 @@ export function GuestPortalPage() {
       const res = await api<{ authenticated: boolean; reservation?: any }>('/public/guest/session');
       if (res.authenticated && res.reservation) {
         setBooking(res.reservation);
+        setShowingOfflineCopy(false);
+        setCachedAt(new Date().toISOString());
+        saveOfflineSnapshot(OFFLINE_KEYS.guestStay, res.reservation);
       } else {
         setBooking(null);
+        setShowingOfflineCopy(false);
+        setCachedAt(null);
+        removeOfflineSnapshot(OFFLINE_KEYS.guestStay);
       }
-    } catch {
-      setBooking(null);
+    } catch (err) {
+      const cached = loadOfflineSnapshot<any>(OFFLINE_KEYS.guestStay);
+      if (isOfflineOrNetworkError(err) && cached?.data) {
+        setBooking(cached.data);
+        setCachedAt(cached.cachedAt);
+        setShowingOfflineCopy(true);
+      } else if (!cached?.data) {
+        setBooking(null);
+      }
     } finally {
       setBusy(false);
     }
@@ -44,7 +72,10 @@ export function GuestPortalPage() {
 
   async function logout() {
     await api('/public/guest/logout', { method: 'POST' }).catch(() => {});
+    clearGuestOfflineSnapshots();
     setBooking(null);
+    setShowingOfflineCopy(false);
+    setCachedAt(null);
   }
 
   return (
@@ -60,17 +91,34 @@ export function GuestPortalPage() {
               </p>
             </div>
 
+            {!isOnline && (
+              <Alert severity="warning">
+                You appear to be offline. Connect briefly to sign in with your booking passcode; once verified, your room status and folio stay saved offline.
+              </Alert>
+            )}
+
             <Card>
               <CardContent className="p-6">
                 <GuestOtpGate
                   ctaLabel="Access My Stay"
-                  onVerified={(res) => setBooking(res)}
+                  onVerified={(res) => {
+                    setBooking(res);
+                    setShowingOfflineCopy(false);
+                    setCachedAt(new Date().toISOString());
+                    saveOfflineSnapshot(OFFLINE_KEYS.guestStay, res);
+                  }}
                 />
               </CardContent>
             </Card>
           </div>
         ) : (
           <div className="space-y-8">
+            {(!isOnline || showingOfflineCopy) && (
+              <Alert severity="info">
+                Spotty or offline connection — showing your saved room status and folio
+                {cachedAt ? ` (last synced at ${formatCachedTime(cachedAt)})` : ''}. Tap Refresh once signal returns to update charges.
+              </Alert>
+            )}
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>
                 <div className="flex flex-wrap items-center gap-2.5">

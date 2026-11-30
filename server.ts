@@ -207,7 +207,18 @@ async function startServer() {
     }
     const distTemplate = fs.readFileSync(distIndex, 'utf-8');
     app.use('/server.mjs', notFoundHandler);
-    app.use(express.static(distDir, { index: false, maxAge: '1h' }));
+    app.use(
+      express.static(distDir, {
+        index: false,
+        maxAge: '1h',
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (base === 'sw.js' || base === 'manifest.webmanifest' || base.startsWith('workbox-')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          }
+        },
+      }),
+    );
     app.use((req, res, next) => {
       if ((req.method !== 'GET' && req.method !== 'HEAD') || path.extname(req.path)) return next();
       const html = injectSeoHtml(distTemplate, req.path, getBaseUrl(req));

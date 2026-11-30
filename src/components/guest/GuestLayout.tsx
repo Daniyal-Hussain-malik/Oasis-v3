@@ -21,6 +21,8 @@ import { SkarduWeatherWidget } from '@/src/components/guest/SkarduWeatherWidget'
 import { track } from '@/src/lib/api';
 import { WHATSAPP_URL } from '@/src/data/resortContent';
 import { BrandLogo } from '@/src/components/BrandLogo';
+import { OfflineIndicator } from '@/src/components/pwa/OfflineIndicator';
+import { PWAInstallButton } from '@/src/components/pwa/PWAInstallButton';
 
 const PRIMARY_LINKS = [
   { to: '/about', label: 'About' },
@@ -214,6 +216,7 @@ export function GuestLayout({ children }: { children: React.ReactNode }) {
             <div className="w-36 sm:w-auto">
               <GlobalSearch variant="desktop" />
             </div>
+            <PWAInstallButton variant="header" />
             <Button asChild variant="outline" size="sm" className="hidden sm:inline-flex whitespace-nowrap">
               <Link to="/order">Order Food</Link>
             </Button>
@@ -309,6 +312,7 @@ export function GuestLayout({ children }: { children: React.ReactNode }) {
                       {mode === 'dark' ? 'Light' : 'Dark'}
                     </Button>
                   </div>
+                  <PWAInstallButton variant="sheet" onAction={() => setMobileOpen(false)} />
                   <Button asChild variant="outline" size="sm" className="w-full">
                     <Link to="/admin" onClick={() => setMobileOpen(false)}>
                       <ShieldCheck className="h-4 w-4" />
@@ -463,6 +467,7 @@ export function GuestLayout({ children }: { children: React.ReactNode }) {
         </Button>
       </div>
 
+      <OfflineIndicator />
       <ExitFeedbackDialog pathname={pathname} />
     </div>
   );

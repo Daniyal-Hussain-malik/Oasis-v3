@@ -11,7 +11,17 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/src
 import { Label } from '@/src/components/ui/label';
 import { Separator } from '@/src/components/ui/separator';
 import { Textarea } from '@/src/components/ui/textarea';
+import { useOnlineStatus } from '@/src/hooks/useOnlineStatus';
 import { api, pkr, pretty } from '@/src/lib/api';
+import {
+  OFFLINE_KEYS,
+  clearGuestOfflineSnapshots,
+  formatCachedTime,
+  isOfflineOrNetworkError,
+  loadOfflineSnapshot,
+  removeOfflineSnapshot,
+  saveOfflineSnapshot,
+} from '@/src/lib/offlineCache';
 
 const STATUS_LABELS: Record<string, string> = {
   confirmed: 'Confirmed',
@@ -22,7 +32,11 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 export function LookupPage() {
-  const [booking, setBooking] = useState<any>(null);
+  const isOnline = useOnlineStatus();
+  const initialSnapshot = loadOfflineSnapshot<any>(OFFLINE_KEYS.guestStay);
+  const [booking, setBooking] = useState<any>(initialSnapshot?.data || null);
+  const [cachedAt, setCachedAt] = useState<string | null>(initialSnapshot?.cachedAt || null);
+  const [showingOfflineCopy, setShowingOfflineCopy] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const [rating, setRating] = useState<number | null>(5);
@@ -32,14 +46,34 @@ export function LookupPage() {
   useEffect(() => {
     api<{ authenticated: boolean; reservation?: any }>('/public/guest/session')
       .then((res) => {
-        if (res.authenticated && res.reservation) setBooking(res.reservation);
+        if (res.authenticated && res.reservation) {
+          setBooking(res.reservation);
+          setShowingOfflineCopy(false);
+          setCachedAt(new Date().toISOString());
+          saveOfflineSnapshot(OFFLINE_KEYS.guestStay, res.reservation);
+        } else {
+          setBooking(null);
+          setShowingOfflineCopy(false);
+          setCachedAt(null);
+          removeOfflineSnapshot(OFFLINE_KEYS.guestStay);
+        }
       })
-      .catch(() => {});
+      .catch((err) => {
+        const cached = loadOfflineSnapshot<any>(OFFLINE_KEYS.guestStay);
+        if (isOfflineOrNetworkError(err) && cached?.data) {
+          setBooking(cached.data);
+          setCachedAt(cached.cachedAt);
+          setShowingOfflineCopy(true);
+        }
+      });
   }, []);
 
   async function signOutGuest() {
     await api('/public/guest/logout', { method: 'POST' }).catch(() => {});
+    clearGuestOfflineSnapshots();
     setBooking(null);
+    setShowingOfflineCopy(false);
+    setCachedAt(null);
     setFeedbackSent(false);
   }
 
@@ -83,6 +117,9 @@ export function LookupPage() {
                 ctaLabel="Verify & Open Booking"
                 onVerified={(res) => {
                   setBooking(res);
+                  setShowingOfflineCopy(false);
+                  setCachedAt(new Date().toISOString());
+                  saveOfflineSnapshot(OFFLINE_KEYS.guestStay, res);
                   setFeedbackSent(false);
                 }}
               />
@@ -90,6 +127,12 @@ export function LookupPage() {
           </Card>
         ) : (
           <div className="mt-6 space-y-6">
+            {(!isOnline || showingOfflineCopy) && (
+              <Alert severity="info">
+                Spotty or offline connection — showing your saved booking and room status
+                {cachedAt ? ` (last synced at ${formatCachedTime(cachedAt)})` : ''}.
+              </Alert>
+            )}
             <Card>
               <CardHeader>
                 <div className="flex flex-wrap items-start justify-between gap-4">

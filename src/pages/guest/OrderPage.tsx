@@ -17,7 +17,17 @@ import { Separator } from '@/src/components/ui/separator';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/src/components/ui/sheet';
 import { Tabs, TabsList, TabsTrigger } from '@/src/components/ui/tabs';
 import { Textarea } from '@/src/components/ui/textarea';
+import { useOnlineStatus } from '@/src/hooks/useOnlineStatus';
 import { api, media, pkr } from '@/src/lib/api';
+import {
+  OFFLINE_KEYS,
+  clearGuestOfflineSnapshots,
+  formatCachedTime,
+  isOfflineOrNetworkError,
+  loadOfflineSnapshot,
+  removeOfflineSnapshot,
+  saveOfflineSnapshot,
+} from '@/src/lib/offlineCache';
 
 const KITCHEN_STEPS = [
   ['new', 'Received'],
@@ -54,16 +64,29 @@ export function OrderPage() {
   const qrRoomParam = (searchParams.get('room') || '').trim();
   const otpGateRef = useRef<HTMLDivElement | null>(null);
 
-  const [session, setSession] = useState<any>(null);
+  const isOnline = useOnlineStatus();
+  const initialMenu = loadOfflineSnapshot<any>(OFFLINE_KEYS.menu);
+  const initialSession = loadOfflineSnapshot<any>(OFFLINE_KEYS.diningSession);
+  const initialOrders = loadOfflineSnapshot<any[]>(OFFLINE_KEYS.diningOrders);
+
+  const [session, setSession] = useState<any>(initialSession?.data || null);
   const [roomContext, setRoomContext] = useState<{
     valid: boolean;
     roomNo: string;
     floor?: string;
     roomType?: { name: string; bed?: string; image?: string } | null;
     isOccupied?: boolean;
-  } | null>(null);
+  } | null>(() =>
+    qrRoomParam ? loadOfflineSnapshot<any>(OFFLINE_KEYS.roomContext(qrRoomParam))?.data || null : null,
+  );
 
-  const [menuData, setMenuData] = useState<any>({ items: [], categories: [], rates: { tax: 0, service: 0 } });
+  const [menuData, setMenuData] = useState<any>(
+    initialMenu?.data || { items: [], categories: [], rates: { tax: 0, service: 0 } },
+  );
+  const [cachedAt, setCachedAt] = useState<string | null>(
+    initialMenu?.cachedAt || initialSession?.cachedAt || null,
+  );
+  const [usingCachedFallback, setUsingCachedFallback] = useState(false);
   const [activeCategory, setActiveCategory] = useState('All');
   const [activeItem, setActiveItem] = useState<any | null>(null);
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -73,7 +96,7 @@ export function OrderPage() {
   const [paymentMode, setPaymentMode] = useState<'room_charge' | 'pay_now'>('room_charge');
   const [notes, setNotes] = useState('');
   const [placing, setPlacing] = useState(false);
-  const [orders, setOrders] = useState<any[]>([]);
+  const [orders, setOrders] = useState<any[]>(initialOrders?.data || []);
   const [cartOpen, setCartOpen] = useState(false);
   const [payingOrder, setPayingOrder] = useState<any | null>(null);
 
@@ -85,9 +108,22 @@ export function OrderPage() {
       setRoomContext(null);
       return;
     }
+    const cacheKey = OFFLINE_KEYS.roomContext(qrRoomParam);
+    const cached = loadOfflineSnapshot<any>(cacheKey);
+    if (cached?.data) setRoomContext(cached.data);
     api<any>(`/public/restaurant/room-context?room=${encodeURIComponent(qrRoomParam)}`)
-      .then((res) => setRoomContext(res))
-      .catch(() => setRoomContext(null));
+      .then((res) => {
+        setRoomContext(res);
+        saveOfflineSnapshot(cacheKey, res);
+      })
+      .catch((err) => {
+        if (isOfflineOrNetworkError(err) && cached?.data) {
+          setRoomContext(cached.data);
+          setUsingCachedFallback(true);
+        } else {
+          setRoomContext(null);
+        }
+      });
   }, [qrRoomParam]);
 
   useEffect(() => {
@@ -109,27 +145,55 @@ export function OrderPage() {
 
   const loadMenu = useCallback(() => {
     api<any>('/public/restaurant/menu')
-      .then((res) => setMenuData(res))
-      .catch(() => {});
+      .then((res) => {
+        setMenuData(res);
+        setCachedAt(new Date().toISOString());
+        saveOfflineSnapshot(OFFLINE_KEYS.menu, res);
+      })
+      .catch((err) => {
+        const cached = loadOfflineSnapshot<any>(OFFLINE_KEYS.menu);
+        if (isOfflineOrNetworkError(err) && cached?.data) {
+          setMenuData(cached.data);
+          setCachedAt(cached.cachedAt);
+          setUsingCachedFallback(true);
+        }
+      });
   }, []);
 
   const openDiningSession = useCallback(async (bookingNumber?: string) => {
-    const res = await api<any>('/public/restaurant/session', {
-      method: 'POST',
-      body: bookingNumber ? { bookingNumber } : {},
-    });
-    setSession(res);
-    const guestRooms: Array<{ roomNo: string }> = res?.guest?.rooms || [];
-    const matched = qrRoomParam
-      ? guestRooms.find((r) => String(r.roomNo || '').trim().toLowerCase() === qrRoomParam.toLowerCase())
-      : null;
-    if (matched) {
-      setRoomNo(matched.roomNo);
-      setOrderType('room_service');
-    } else if (guestRooms.length === 1) {
-      setRoomNo(guestRooms[0].roomNo);
+    try {
+      const res = await api<any>('/public/restaurant/session', {
+        method: 'POST',
+        body: bookingNumber ? { bookingNumber } : {},
+      });
+      setSession(res);
+      setUsingCachedFallback(false);
+      saveOfflineSnapshot(OFFLINE_KEYS.diningSession, res);
+      const guestRooms: Array<{ roomNo: string }> = res?.guest?.rooms || [];
+      const matched = qrRoomParam
+        ? guestRooms.find((r) => String(r.roomNo || '').trim().toLowerCase() === qrRoomParam.toLowerCase())
+        : null;
+      if (matched) {
+        setRoomNo(matched.roomNo);
+        setOrderType('room_service');
+      } else if (guestRooms.length === 1) {
+        setRoomNo(guestRooms[0].roomNo);
+      }
+      return res;
+    } catch (err) {
+      const cached = loadOfflineSnapshot<any>(OFFLINE_KEYS.diningSession);
+      if (!bookingNumber && isOfflineOrNetworkError(err) && cached?.data) {
+        setSession(cached.data);
+        setCachedAt((prev) => prev || cached.cachedAt);
+        setUsingCachedFallback(true);
+        return cached.data;
+      }
+      if (!isOfflineOrNetworkError(err)) {
+        removeOfflineSnapshot(OFFLINE_KEYS.diningSession);
+        setSession(null);
+      }
+      throw err;
     }
-    return res;
   }, [qrRoomParam]);
 
   const loadOrders = useCallback(async () => {
@@ -137,8 +201,17 @@ export function OrderPage() {
     try {
       const list = await api<any[]>('/public/restaurant/orders');
       setOrders(list);
+      saveOfflineSnapshot(OFFLINE_KEYS.diningOrders, list);
     } catch (err: any) {
+      if (isOfflineOrNetworkError(err)) {
+        const cached = loadOfflineSnapshot<any[]>(OFFLINE_KEYS.diningOrders);
+        if (cached?.data) setOrders(cached.data);
+        setUsingCachedFallback(true);
+        return;
+      }
       if (/expired|ended|open|book|verify|passcode/i.test(err.message || '')) {
+        removeOfflineSnapshot(OFFLINE_KEYS.diningSession);
+        removeOfflineSnapshot(OFFLINE_KEYS.diningOrders);
         setSession(null);
       }
     }
@@ -158,9 +231,11 @@ export function OrderPage() {
 
   async function signOut() {
     await api('/public/guest/logout', { method: 'POST' }).catch(() => {});
+    clearGuestOfflineSnapshots();
     setSession(null);
     setOrders([]);
     setRoomNo('');
+    setUsingCachedFallback(false);
   }
 
   function addToCart(line: Omit<CartLine, 'key'>) {
@@ -389,8 +464,8 @@ export function OrderPage() {
             </div>
           </div>
 
-          <Button type="button" variant="accent" className="w-full" disabled={placing} onClick={placeOrder}>
-            {placing ? 'Placing order…' : `Place Order · ${pkr(grandTotal)}`}
+          <Button type="button" variant="accent" className="w-full" disabled={placing || !isOnline} onClick={placeOrder}>
+            {!isOnline ? 'Reconnect to Place Order' : placing ? 'Placing order…' : `Place Order · ${pkr(grandTotal)}`}
           </Button>
         </>
       )}
@@ -400,6 +475,16 @@ export function OrderPage() {
   return (
     <GuestLayout>
       <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
+        {(!isOnline || usingCachedFallback) && (
+          <div className="mb-6">
+            <Alert severity="warning">
+              {!isOnline
+                ? 'Offline Mode — Showing your cached dining menu and room status'
+                : 'Spotty connection — showing saved dining menu and room status'}
+              {cachedAt ? ` (synced at ${formatCachedTime(cachedAt)})` : ''}. Placing new orders requires cellular or Wi‑Fi signal.
+            </Alert>
+          </div>
+        )}
         {!session ? (
           <div className="space-y-10">
             <div ref={otpGateRef} className="mx-auto max-w-xl space-y-6">
@@ -619,7 +704,7 @@ export function OrderPage() {
                             </span>
                             <div className="flex gap-2">
                               {ord.status === 'new' && (
-                                <Button type="button" variant="destructive" size="sm" onClick={() => cancelOrder(orderId)}>
+                                <Button type="button" variant="destructive" size="sm" disabled={!isOnline} onClick={() => cancelOrder(orderId)}>
                                   Cancel Order
                                 </Button>
                               )}
