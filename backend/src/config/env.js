@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import path from 'node:path';
 import 'dotenv/config';
 
 const production = process.env.NODE_ENV === 'production';
@@ -54,9 +55,12 @@ const storageProvider = ['s3', 'r2', 'gcs', 'local'].includes(explicitProvider)
     ? (process.env.R2_ACCOUNT_ID ? 'r2' : 's3')
     : 'local';
 
+const dataDir = String(process.env.DATA_DIR || process.env.OASIS_DATA_DIR || '').trim();
+
 export const env = {
   production,
   port: Number(process.env.PORT) || 5000,
+  dataDir: dataDir ? path.resolve(dataDir) : '',
   db: {
     dialect: process.env.DB_DIALECT || 'mysql',
     url: process.env.DB_URL || '',
@@ -65,7 +69,7 @@ export const env = {
     name: process.env.DB_NAME || 'oasis_resort',
     user: process.env.DB_USER || 'root',
     password: process.env.DB_PASSWORD || '',
-    storage: process.env.DB_STORAGE || ':memory:',
+    storage: process.env.DB_STORAGE || (dataDir ? path.resolve(dataDir, 'oasis.sqlite') : ':memory:'),
     ssl: process.env.DB_SSL === 'true',
   },
   jwtSecret: runtimeJwtSecret,
@@ -111,7 +115,7 @@ export const env = {
     enabled: process.env.BACKUP_ENABLED !== 'false' && process.env.VITEST !== 'true',
     intervalMs: Math.max(Number(process.env.BACKUP_INTERVAL_HOURS) || 24, 1) * 60 * 60 * 1000,
     retentionDays: Math.max(Number(process.env.BACKUP_RETENTION_DAYS) || 14, 1),
-    dir: String(process.env.BACKUP_DIR || '').trim(),
+    dir: String(process.env.BACKUP_DIR || (dataDir ? path.resolve(dataDir, 'backups') : '')).trim(),
   },
   mail: {
     host: process.env.SMTP_HOST || '',

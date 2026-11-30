@@ -7,5 +7,7 @@ coverage/
 .env*
 !.env.example
 backend/backups/
+backend/uploads/
+oasis.sqlite*
 playwright-report/
 test-results/

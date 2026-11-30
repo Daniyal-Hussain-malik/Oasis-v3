@@ -1,23 +1,38 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import cookieParser from 'cookie-parser';
 import express from 'express';
 import { injectSeoHtml } from './src/lib/seoData.ts';
 
-// Ensure SQLite local storage default before backend modules initialize
+const ENTRY_DIR = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.basename(ENTRY_DIR) === 'dist' ? path.resolve(ENTRY_DIR, '..') : ENTRY_DIR;
+const hasDistBuild = fs.existsSync(path.join(ROOT, 'dist', 'index.html'));
+const isCompiledEntry = path.basename(ENTRY_DIR) === 'dist' && hasDistBuild;
+
+if (isCompiledEntry && !process.env.NODE_ENV) {
+  process.env.NODE_ENV = 'production';
+}
+
+// Ensure persistent SQLite storage defaults before backend modules initialize
+const dataDir = String(process.env.DATA_DIR || process.env.OASIS_DATA_DIR || '').trim();
 process.env.DB_DIALECT ||= 'sqlite';
-process.env.DB_STORAGE ||= path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'oasis.sqlite');
+process.env.DB_STORAGE ||= dataDir ? path.resolve(dataDir, 'oasis.sqlite') : path.resolve(ROOT, 'oasis.sqlite');
+
+if (process.env.DB_DIALECT === 'sqlite' && process.env.DB_STORAGE !== ':memory:') {
+  fs.mkdirSync(path.dirname(path.resolve(process.env.DB_STORAGE)), { recursive: true });
+}
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
-const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const importBackend = <T = any>(relPath: string): Promise<T> =>
+  import(/* @vite-ignore */ pathToFileURL(path.resolve(ROOT, relPath)).href);
 
 async function startServer() {
-  const { initBackendSentry, captureBackendException } = await import('./backend/src/services/sentry.js');
-  const { createHttpLogger, logger } = await import('./backend/src/services/logger.js');
-  const { startBackupScheduler } = await import('./backend/src/services/backup.js');
-  const { sendUptimeAlert, startUptimeWatchdog } = await import('./backend/src/services/monitoring.js');
+  const { initBackendSentry, captureBackendException } = await importBackend('backend/src/services/sentry.js');
+  const { createHttpLogger, logger } = await importBackend('backend/src/services/logger.js');
+  const { startBackupScheduler, stopBackupScheduler } = await importBackend('backend/src/services/backup.js');
+  const { sendUptimeAlert, startUptimeWatchdog, stopUptimeWatchdog } = await importBackend('backend/src/services/monitoring.js');
 
   initBackendSentry();
 
@@ -37,17 +52,17 @@ async function startServer() {
     captureBackendException(err);
   });
 
-  const { bootstrapBackend } = await import('./backend/src/bootstrap.js');
-  const { errorHandler, notFoundHandler } = await import('./backend/src/middleware/error.js');
-  const { createCorsMiddleware, createHelmetMiddleware, verifyCookieCsrf } = await import('./backend/src/middleware/security.js');
-  const { UPLOAD_DIR } = await import('./backend/src/middleware/upload.js');
-  const { sequelize } = await import('./backend/src/config/db.js');
-  const { default: adminRoutes } = await import('./backend/src/routes/admin/index.js');
-  const { default: authRoutes } = await import('./backend/src/routes/auth.js');
-  const { default: blogRoutes } = await import('./backend/src/routes/blog.js');
-  const { default: guestRestaurantRoutes } = await import('./backend/src/routes/guestRestaurant.js');
-  const { default: paymentClaimsRoutes } = await import('./backend/src/routes/paymentClaims.js');
-  const { default: publicRoutes } = await import('./backend/src/routes/public.js');
+  const { bootstrapBackend } = await importBackend('backend/src/bootstrap.js');
+  const { errorHandler, notFoundHandler } = await importBackend('backend/src/middleware/error.js');
+  const { createCorsMiddleware, createHelmetMiddleware, verifyCookieCsrf } = await importBackend('backend/src/middleware/security.js');
+  const { UPLOAD_DIR } = await importBackend('backend/src/middleware/upload.js');
+  const { disconnectDb, sequelize } = await importBackend('backend/src/config/db.js');
+  const { default: adminRoutes } = await importBackend('backend/src/routes/admin/index.js');
+  const { default: authRoutes } = await importBackend('backend/src/routes/auth.js');
+  const { default: blogRoutes } = await importBackend('backend/src/routes/blog.js');
+  const { default: guestRestaurantRoutes } = await importBackend('backend/src/routes/guestRestaurant.js');
+  const { default: paymentClaimsRoutes } = await importBackend('backend/src/routes/paymentClaims.js');
+  const { default: publicRoutes } = await importBackend('backend/src/routes/public.js');
 
   await bootstrapBackend();
   logger.info('Oasis Resort database initialized and seeded');
@@ -56,9 +71,9 @@ async function startServer() {
   startBackupScheduler();
 
   // Background iCal sync every 15 minutes when enabled inbound feeds exist
-  const { syncAllIcalSources } = await import('./backend/src/services/ical.js');
-  setInterval(() => {
-    syncAllIcalSources({ onlyAuto: true }).catch((err) => {
+  const { syncAllIcalSources } = await importBackend('backend/src/services/ical.js');
+  const icalTimer = setInterval(() => {
+    syncAllIcalSources({ onlyAuto: true }).catch((err: unknown) => {
       logger.error({ err }, 'Background iCal auto-sync failed');
     });
   }, 15 * 60 * 1000).unref();
@@ -164,7 +179,7 @@ async function startServer() {
       .send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`);
   });
 
-  const isProd = process.env.NODE_ENV === 'production';
+  const isProd = process.env.NODE_ENV === 'production' || isCompiledEntry;
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -186,7 +201,12 @@ async function startServer() {
     });
   } else {
     const distDir = path.resolve(ROOT, 'dist');
-    const distTemplate = fs.readFileSync(path.join(distDir, 'index.html'), 'utf-8');
+    const distIndex = path.join(distDir, 'index.html');
+    if (!fs.existsSync(distIndex)) {
+      throw new Error('Production frontend build not found at dist/index.html. Run "npm run build" first.');
+    }
+    const distTemplate = fs.readFileSync(distIndex, 'utf-8');
+    app.use('/server.mjs', notFoundHandler);
     app.use(express.static(distDir, { index: false, maxAge: '1h' }));
     app.use((req, res, next) => {
       if ((req.method !== 'GET' && req.method !== 'HEAD') || path.extname(req.path)) return next();
@@ -197,9 +217,34 @@ async function startServer() {
 
   app.use(errorHandler);
 
-  app.listen(PORT, HOST, () => {
+  const server = app.listen(PORT, HOST, () => {
     console.log(`Oasis Resort Skardu server running on http://${HOST}:${PORT}`);
   });
+
+  server.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code === 'EADDRINUSE') {
+      logger.error({ port: PORT }, `Port ${PORT} is already in use`);
+    } else {
+      logger.error({ err: error }, 'HTTP server error');
+    }
+    process.exit(1);
+  });
+
+  const shutdown = (signal: string) => {
+    logger.info({ signal }, 'Shutting down Oasis Resort server');
+    clearInterval(icalTimer);
+    stopBackupScheduler();
+    stopUptimeWatchdog();
+    server.close(async () => {
+      await disconnectDb().catch(() => {});
+      process.exit(0);
+    });
+    server.closeAllConnections?.();
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
 startServer().catch((err) => {

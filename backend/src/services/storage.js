@@ -7,7 +7,13 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { env } from '../config/env.js';
 import { badRequest, notFound } from '../utils/http.js';
 
-export const UPLOAD_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../uploads');
+const DEFAULT_UPLOAD_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../uploads');
+const explicitUploadDir = String(process.env.UPLOAD_DIR || '').trim();
+export const UPLOAD_DIR = explicitUploadDir
+  ? path.resolve(explicitUploadDir)
+  : env.dataDir
+    ? path.resolve(env.dataDir, 'uploads')
+    : DEFAULT_UPLOAD_DIR;
 
 const EXT_BY_MIME = {
   'image/jpeg': '.jpg',
